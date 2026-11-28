@@ -6,6 +6,7 @@ from pathlib import Path
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "fdm_tui"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 STATE_FILE = CONFIG_DIR / "state.json"
+LOG_FILE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "fdm_tui" / "fdm_tui.log"
 LEGACY_STATE_FILE = CONFIG_DIR / "etat.json"  # file name used by versions written in French
 
 MIN_SEGMENT = 1 << 20  # 1 MiB: minimum size of a download segment

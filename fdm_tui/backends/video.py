@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import shutil
 import threading
@@ -11,6 +12,8 @@ from pathlib import Path
 
 from ..models import Download, FatalDownloadError
 from .base import BackendBase
+
+logger = logging.getLogger(__name__)
 
 try:
     import yt_dlp
@@ -80,4 +83,5 @@ class VideoBackend(BackendBase):
         d.folder = str(Path(path).parent)
         d.done = d.size = os.path.getsize(path)
         d.info, d.status, d.finished_at = "", "completed", time.time()
+        logger.info("#%d completed: %s", d.id, d.name)
         self.notify(f"✓ Completed: {d.name}")

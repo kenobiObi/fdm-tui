@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
@@ -19,9 +20,11 @@ from .config import Config
 from .constants import LEGACY_STATE_FILE, STATE_FILE
 from .legacy import migrate_state
 from .limiter import RateLimiter
-from .models import Download, error_message
+from .models import AuthRequiredError, Download, error_message
 from .parsing import detect_kind, parse_checksum
-from .utils import absolute_path, write_json_atomic
+from .utils import absolute_path, credentials_key, redact_url, write_json_atomic
+
+logger = logging.getLogger(__name__)
 
 
 class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
@@ -31,9 +34,11 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
         self.downloads: list[Download] = []
         self.next_id = 1
         self.limiter = RateLimiter(cfg.speed_limit_kb * 1024)
+        self.credentials: dict[str, tuple[str, str]] = {}  # host -> (username, password), never saved
         # Callbacks, replaced by the user interface
         self.notify = lambda message, severity="information": None
         self.on_finish = lambda action: None
+        self.on_auth_required = lambda download, realm: None
         self._ticks = 0
         self._armed = False  # True once something was running: arms the end action
 
@@ -45,8 +50,8 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
                 "next_id": self.next_id,
                 "downloads": [d.to_dict() for d in self.downloads],
             })
-        except OSError:
-            pass
+        except OSError as e:
+            logger.warning("cannot save the state: %s", e)
 
     def load_state(self) -> None:
         candidates = [self.state_file]
@@ -76,6 +81,7 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
                 d.probed, d.path, d.segments, d.done = False, "", [], 0
             self.downloads.append(d)
             self.next_id = max(self.next_id, d.id + 1)
+        logger.info("loaded %d download(s) from %s", len(self.downloads), self.state_file)
 
     # ---- list management --------------------------------------------------
 
@@ -112,6 +118,7 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
         self.next_id += 1
         self.downloads.append(d)
         self.save_state()
+        logger.info("#%d added (%s): %s", d.id, kind, redact_url(url))
         return d
 
     def pause(self, d: Download) -> None:
@@ -119,11 +126,14 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
             d.status = "paused"
             if d.task:
                 d.task.cancel()
+            logger.info("#%d paused", d.id)
 
     def resume(self, d: Download) -> None:
         if d.status in ("paused", "error"):
             d.status = "queued"
             d.error = ""
+            d.needs_auth = False
+            logger.info("#%d resumed", d.id)
 
     def toggle(self, d: Download) -> None:
         if d.status in ("downloading", "queued"):
@@ -139,8 +149,9 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
             Path(d.path + ".fdmpart").unlink(missing_ok=True)
         d.segments, d.done, d.error, d.verification = [], 0, "", ""
         if d.kind == "http":
-            d.probed, d.path, d.size = False, "", 0
-        d.status = "queued"
+            d.probed, d.path, d.size, d.validator = False, "", 0, ""
+        d.status, d.needs_auth = "queued", False
+        logger.info("#%d restarted from scratch", d.id)
 
     def _is_safe_to_delete(self, path: str, d: Download) -> bool:
         """Only allow deleting what is inside a download folder (never the folder itself)."""
@@ -154,6 +165,7 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
             return False
 
     def remove(self, d: Download, delete_files: bool = False) -> None:
+        logger.info("#%d removed (delete files: %s)", d.id, delete_files)
         d.delete_files = delete_files  # read by the torrent backend when it stops
         if d.task:
             d.task.cancel()
@@ -181,6 +193,15 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
         if 0 <= j < len(self.downloads):
             self.downloads[i], self.downloads[j] = self.downloads[j], self.downloads[i]
             self.save_state()
+
+    def set_credentials(self, url: str, username: str, password: str) -> None:
+        """Remember a username/password for a site (in memory only) and retry what was waiting for it."""
+        key = credentials_key(url)
+        self.credentials[key] = (username, password)
+        logger.info("credentials entered for %s", key)
+        for d in self.downloads:
+            if d.needs_auth and credentials_key(d.url) == key:
+                self.resume(d)
 
     def set_speed_limit(self, kb_per_second: int) -> None:
         self.cfg.speed_limit_kb = max(0, kb_per_second)
@@ -219,6 +240,7 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
 
     def _start(self, d: Download) -> None:
         d.status, d.error, d.info, d.speed, d.sample_time = "downloading", "", "", 0.0, None
+        logger.info("#%d started", d.id)
         d.task = asyncio.get_running_loop().create_task(self._run(d))
 
     def tick(self) -> None:
@@ -243,6 +265,7 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
                     d.status = "queued"
                     if d.task:
                         d.task.cancel()
+                    logger.info("#%d put back in the queue (outside the time window)", d.id)
         self.schedule()
         self._ticks += 1
         if self._ticks % 3 == 0:
@@ -253,6 +276,7 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
         elif self._armed:  # everything just finished
             self._armed = False
             if self.cfg.end_action != "none":
+                logger.info("all downloads finished: end action '%s'", self.cfg.end_action)
                 self.on_finish(self.cfg.end_action)
 
     # ---- execution ------------------------------------------------------------
@@ -266,8 +290,13 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
                 await self._run_video(d)
             else:
                 await self._run_http(d)
+        except AuthRequiredError as e:
+            d.status, d.error, d.needs_auth = "error", error_message(e), True
+            logger.info("#%d: authentication required by %s", d.id, credentials_key(d.url))
+            self.on_auth_required(d, e.realm)  # the interface asks the user for credentials
         except Exception as e:  # noqa: BLE001
             d.status, d.error = "error", error_message(e)
+            logger.error("#%d failed: %s", d.id, d.error, exc_info=True)
             self.notify(f"Failed: {d.name or d.url} — {d.error}", "error")
         finally:
             if d.task is asyncio.current_task():

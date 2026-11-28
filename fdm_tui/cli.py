@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import logging
+import platform
 import sys
 from pathlib import Path
 
+from . import __version__
 from .config import Config
+from .constants import LOG_FILE
+from .log import setup_logging
 from .manager import DownloadManager
 from .ui.app import FdmApp
 from .utils import absolute_path
@@ -22,7 +27,12 @@ def main() -> None:
     parser.add_argument("--proxy", help="http:// or socks5:// proxy")
     parser.add_argument("--concurrent", type=int, help="number of simultaneous downloads")
     parser.add_argument("--limit", type=int, help="global speed limit in KB/s")
+    parser.add_argument("--debug", action="store_true", help=f"verbose log (log file: {LOG_FILE})")
     args = parser.parse_args()
+
+    setup_logging(debug=args.debug)
+    logging.getLogger(__name__).info(
+        "FDM-TUI %s started (Python %s, %s)", __version__, platform.python_version(), platform.platform())
 
     cfg = Config.load()
     if args.dir:

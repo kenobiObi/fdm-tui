@@ -17,6 +17,7 @@ class BackendBase:
     cfg: Config
     downloads: list[Download]
     limiter: RateLimiter
+    credentials: dict[str, tuple[str, str]]  # host -> (username, password), kept in memory only
     notify: Callable[..., None]
 
     def _folder_for(self, d: Download, category: str) -> Path:

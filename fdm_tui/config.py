@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 from .constants import CONFIG_FILE
 from .legacy import migrate_config
 from .utils import absolute_path, write_json_atomic
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -41,5 +44,5 @@ class Config:
     def save(self, path: Path = CONFIG_FILE) -> None:
         try:
             write_json_atomic(path, {f.name: getattr(self, f.name) for f in fields(self)})
-        except OSError:
-            pass
+        except OSError as e:
+            logger.warning("cannot save the settings: %s", e)

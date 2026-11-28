@@ -16,6 +16,14 @@ class FatalDownloadError(Exception):
     """Permanent error: retrying is pointless."""
 
 
+class AuthRequiredError(FatalDownloadError):
+    """The server asked for a username and a password (HTTP 401)."""
+
+    def __init__(self, realm: str = ""):
+        super().__init__("Authentication required (HTTP 401)")
+        self.realm = realm
+
+
 def error_message(error: BaseException) -> str:
     return str(error).strip() or error.__class__.__name__
 
@@ -39,7 +47,7 @@ class Segment:
 # Fields that only exist while the program runs and are never saved
 RUNTIME_FIELDS = {
     "speed", "info", "task", "handle", "cancel_event", "limiter",
-    "sample_time", "sample_bytes", "delete_files",
+    "sample_time", "sample_bytes", "delete_files", "needs_auth",
 }
 
 
@@ -56,6 +64,7 @@ class Download:
     size: int = 0  # 0 = unknown
     done: int = 0  # bytes downloaded
     supports_ranges: bool = False
+    validator: str = ""  # ETag or Last-Modified of the remote file, sent as If-Range when resuming
     probed: bool = False  # True once the server has been queried
     error: str = ""
     added_at: float = field(default_factory=time.time)
@@ -79,6 +88,7 @@ class Download:
     sample_time: object = field(default=None, repr=False)
     sample_bytes: int = field(default=0, repr=False)
     delete_files: bool = field(default=False, repr=False)
+    needs_auth: bool = field(default=False, repr=False)  # waiting for a username and password
 
     def to_dict(self) -> dict:
         data = {f.name: getattr(self, f.name) for f in fields(self)

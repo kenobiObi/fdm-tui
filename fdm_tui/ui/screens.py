@@ -58,6 +58,60 @@ class AddScreen(ModalScreen[str]):
         self.dismiss(self.query_one(TextArea).text if event.button.id == "ok" else "")
 
 
+class AuthScreen(ModalScreen[tuple]):
+    """Asks for a username and a password. Dismisses with (username, password), or None."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel", priority=True)]
+
+    def __init__(self, host: str, realm: str = ""):
+        super().__init__()
+        self.host = host
+        self.realm = realm
+
+    def compose(self) -> ComposeResult:
+        message = f"{self.host} requires a username and a password."
+        if self.realm:
+            message += f"\nRealm: {self.realm}"
+        with Vertical(id="dialog"):
+            yield Label("Authentication required", classes="title")
+            yield Static(message, markup=False, classes="help")
+            yield Label("Username")
+            yield Input(id="auth-user")
+            yield Label("Password")
+            yield Input(password=True, id="auth-password")
+            yield Static("Credentials are kept in memory only, until you quit.", markup=False, classes="help")
+            with Horizontal(classes="buttons"):
+                yield Button("OK", id="ok", variant="success")
+                yield Button("Cancel", id="cancel")
+
+    def on_mount(self) -> None:
+        self.query_one("#auth-user", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        if event.input.id == "auth-user":
+            self.query_one("#auth-password", Input).focus()
+        else:
+            self.action_submit()
+
+    def action_submit(self) -> None:
+        username = self.query_one("#auth-user", Input).value
+        if not username:
+            self.app.notify("Enter a username", severity="warning")
+            return
+        self.dismiss((username, self.query_one("#auth-password", Input).value))
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if event.button.id == "ok":
+            self.action_submit()
+        else:
+            self.dismiss(None)
+
+
 class PromptScreen(ModalScreen[str]):
     """Dialog asking for a single line of text."""
 

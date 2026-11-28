@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 
 from ..models import Download, FatalDownloadError
 from .base import BackendBase
+
+logger = logging.getLogger(__name__)
 
 try:
     import libtorrent as lt
@@ -59,6 +62,7 @@ class TorrentBackend(BackendBase):
                 await asyncio.sleep(1)
             d.path = str(folder / status.name)
             d.info, d.status, d.finished_at = "", "completed", time.time()
+            logger.info("#%d completed: %s", d.id, d.name)
             self.notify(f"✓ Completed: {d.name}")
         finally:
             # Pausing, removing or finishing all end up here: take the torrent out of the session

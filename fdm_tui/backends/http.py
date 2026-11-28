@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import shutil
@@ -13,33 +14,47 @@ import httpx
 
 from ..constants import CHUNK_SIZE, MIN_SEGMENT
 from ..limiter import RateLimiter
-from ..models import Download, DownloadError, FatalDownloadError, Segment, error_message
+from ..models import (
+    AuthRequiredError, Download, DownloadError, FatalDownloadError, Segment, error_message,
+)
 from ..parsing import parse_checksum
 from ..utils import (
-    filename_from_headers, get_category, guess_filename, hash_file, sanitize_filename,
+    credentials_key, filename_from_headers, format_size, get_category, guess_filename,
+    hash_file, sanitize_filename,
 )
 from .base import BackendBase
 
+logger = logging.getLogger(__name__)
+
 
 class HttpBackend(BackendBase):
-    def _make_client(self, headers: dict | None = None) -> httpx.AsyncClient:
+    def _make_client(self, headers: dict | None = None, url: str | None = None) -> httpx.AsyncClient:
         merged = {"User-Agent": self.cfg.user_agent}
         merged.update(headers or {})
         kwargs: dict = dict(headers=merged, follow_redirects=True,
                             timeout=httpx.Timeout(30.0, connect=15.0))
         if self.cfg.proxy:
             kwargs["proxy"] = self.cfg.proxy
+        credentials = self.credentials.get(credentials_key(url)) if url else None
+        if credentials:  # entered by the user after a 401; httpx only sends them to the first host
+            kwargs["auth"] = httpx.BasicAuth(*credentials)
         return httpx.AsyncClient(**kwargs)
 
     @staticmethod
     def _check_status(response: httpx.Response, allow_416: bool = False) -> None:
         code = response.status_code
+        if code == 401:
+            match = re.search(r'realm="([^"]*)"', response.headers.get("www-authenticate", ""), re.I)
+            raise AuthRequiredError(match.group(1) if match else "")
+        if code == 407:
+            raise FatalDownloadError(
+                "Proxy authentication required (set the proxy as http://user:password@host:port)")
         if code in (408, 429) or code >= 500:
             raise DownloadError(f"HTTP {code}")  # temporary: retry
         if code >= 400 and not (code == 416 and allow_416):
             raise FatalDownloadError(f"HTTP {code} {response.reason_phrase}")
 
-    async def _with_retries(self, attempt, progress=None):
+    async def _with_retries(self, attempt, progress=None, label: str = ""):
         """Run `attempt(failures)` again after temporary errors, with increasing delays.
 
         `progress` (optional) returns a number that grows when the attempt made progress;
@@ -60,6 +75,8 @@ class HttpBackend(BackendBase):
                 failures += 1
                 if failures > self.cfg.max_retries:
                     raise DownloadError(error_message(e)) from e
+                logger.warning("%s: attempt failed (%d/%d): %s",
+                               label, failures, self.cfg.max_retries, error_message(e))
                 await asyncio.sleep(min(2 ** failures, 30))
 
     async def _throttle(self, d: Download, n: int) -> None:
@@ -74,9 +91,9 @@ class HttpBackend(BackendBase):
             await d.limiter.acquire(n)
 
     async def _run_http(self, d: Download) -> None:
-        async with self._make_client(d.headers) as client:
+        async with self._make_client(d.headers, d.url) as client:
             if not d.probed:
-                await self._with_retries(lambda failures: self._probe(client, d))
+                await self._with_retries(lambda failures: self._probe(client, d), label=f"#{d.id}")
             part = Path(d.path + ".fdmpart")
             if d.supports_ranges and d.size:
                 await self._download_segmented(client, d, part)
@@ -100,7 +117,12 @@ class HttpBackend(BackendBase):
                 size = int(length) if length.isdigit() else 0
             content_disposition = response.headers.get("content-disposition")
             final_url = str(response.url)
-        d.size, d.supports_ranges = size, supports_ranges
+            # Identity of the remote file: lets us detect that it changed before resuming.
+            # A weak ETag (W/"...") cannot be used with If-Range, so Last-Modified is the fallback.
+            etag = response.headers.get("etag", "").strip()
+            last_modified = response.headers.get("last-modified", "").strip()
+            validator = etag if etag and not etag.startswith("W/") else last_modified
+        d.size, d.supports_ranges, d.validator = size, supports_ranges, validator
         if not d.path:
             name = sanitize_filename(
                 d.name or filename_from_headers(content_disposition) or guess_filename(d.url, final_url))
@@ -109,6 +131,8 @@ class HttpBackend(BackendBase):
             free = self._free_path(folder / name, d)
             d.folder, d.path, d.name = str(folder), str(free), free.name
         d.probed = True
+        logger.debug("#%d probed: size=%d ranges=%s validator=%s",
+                     d.id, d.size, d.supports_ranges, bool(d.validator))
 
     async def _download_segmented(self, client, d: Download, part: Path) -> None:
         if not part.exists() or part.stat().st_size != d.size or not d.segments:
@@ -168,7 +192,7 @@ class HttpBackend(BackendBase):
             try:
                 await self._with_retries(
                     lambda failures: self._download_segment(client, d, segment, part, failures),
-                    progress=lambda: segment.pos)
+                    progress=lambda: segment.pos, label=f"#{d.id}")
             finally:
                 segment.active = False
 
@@ -182,8 +206,15 @@ class HttpBackend(BackendBase):
 
     async def _stream_range(self, client, d: Download, segment: Segment, part: Path, url: str) -> None:
         headers = {"Range": f"bytes={segment.pos}-{segment.end}", "Accept-Encoding": "identity"}
+        if d.validator and url == d.url:  # mirrors are different servers: their validators differ
+            headers["If-Range"] = d.validator
         async with client.stream("GET", url, headers=headers) as response:
             self._check_status(response)
+            if response.status_code == 200 and "If-Range" in headers:
+                # With If-Range, a full 200 answer means the file is no longer the same one
+                raise FatalDownloadError(
+                    "The remote file has changed since the download started. "
+                    "Press r to restart it from scratch.")
             if response.status_code == 206:
                 match = re.match(r"\s*bytes\s+(\d+)-\d+/(\d+|\*)", response.headers.get("content-range", ""))
                 if not match or int(match.group(1)) != segment.pos:
@@ -244,7 +275,7 @@ class HttpBackend(BackendBase):
             part.parent.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             raise FatalDownloadError(f"Folder not accessible: {e}") from e
-        await self._with_retries(attempt)
+        await self._with_retries(attempt, label=f"#{d.id}")
         if not d.size:
             d.size = d.done
 
@@ -271,6 +302,8 @@ class HttpBackend(BackendBase):
             d.verification = "ok" if actual == expected else "ko"
             d.info = ""
         d.status, d.finished_at = "completed", time.time()
+        logger.info("#%d completed: %s (%s, checksum: %s)",
+                    d.id, d.name, format_size(d.size), d.verification or "not checked")
         if d.verification == "ko":
             self.notify(f"⚠ Checksum mismatch: {d.name}", "error")
         else:

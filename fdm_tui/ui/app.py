@@ -15,15 +15,16 @@ from textual.containers import Horizontal
 from textual.widgets import Button, DataTable, Footer, Header, Static
 
 from ..config import Config
-from ..constants import END_ACTION_LABELS, END_ACTIONS
+from ..constants import END_ACTION_LABELS, END_ACTIONS, LOG_FILE
 from ..manager import DownloadManager
 from ..models import Download, error_message
 from ..parsing import LinkExtractor, expand_pattern, filter_links, parse_line
 from ..utils import (
-    format_eta, format_size, format_speed, open_path, progress_bar, read_clipboard,
+    credentials_key, format_eta, format_size, format_speed, open_path, progress_bar,
+    read_clipboard, strip_credentials,
 )
 from .screens import (
-    AddScreen, ConfirmScreen, DetailsScreen, HelpScreen, PromptScreen, SettingsScreen,
+    AddScreen, AuthScreen, ConfirmScreen, DetailsScreen, HelpScreen, PromptScreen, SettingsScreen,
     escape_markup,
 )
 from .texts import status_text
@@ -84,6 +85,7 @@ class FdmApp(App):
         Binding("i", "details", "Details", show=False),
         Binding("o", "open_file", "Open file", show=False),
         Binding("f", "open_folder", "Open folder", show=False),
+        Binding("L", "open_log", "Open log", show=False),
         Binding("h", "help", "Help"),
         Binding("q", "quit", "Quit"),
     ]
@@ -99,8 +101,10 @@ class FdmApp(App):
         self._last_clipboard: str | None = None
         self._pending_end_action: str | None = None
         self._background_tasks: set = set()
+        self._auth_pending: set[str] = set()  # hosts for which a login dialog is already open
         manager.notify = self.show_notice
         manager.on_finish = self._on_finish
+        manager.on_auth_required = self._on_auth_required
 
     # ---- layout ---------------------------------------------------------------
 
@@ -155,7 +159,7 @@ class FdmApp(App):
         eta = ""
         if d.status == "downloading" and d.speed > 1 and d.size:
             eta = format_eta((d.size - d.done) / d.speed)
-        name = d.name or d.url
+        name = d.name or strip_credentials(d.url)
         if len(name) > 60:
             name = name[:57] + "…"
         return [str(d.id), name, format_size(d.size) if d.size else "?", progress, speed, eta,
@@ -275,7 +279,8 @@ class FdmApp(App):
             if not path.strip():
                 return
             try:
-                text = "\n".join(d.url for d in self.manager.downloads) + "\n"
+                # Credentials embedded in URLs are not written to the exported file
+                text = "\n".join(strip_credentials(d.url) for d in self.manager.downloads) + "\n"
                 Path(path.strip()).expanduser().write_text(text, "utf-8")
                 self.show_notice(f"{len(self.manager.downloads)} link(s) exported")
             except OSError as e:
@@ -362,7 +367,8 @@ class FdmApp(App):
 
         if delete_files:
             self.push_screen(
-                ConfirmScreen(f"Remove AND delete the files of “{d.name or d.url}”?"), do_remove)
+                ConfirmScreen(f"Remove AND delete the files of “{d.name or strip_credentials(d.url)}”?"),
+                do_remove)
         else:
             do_remove(True)
 
@@ -419,6 +425,11 @@ class FdmApp(App):
         if d and self._is_main_screen():
             if not (d.folder and open_path(d.folder)):
                 self.show_notice("Folder unavailable", "warning")
+
+    def action_open_log(self) -> None:
+        if self._is_main_screen():
+            if not (LOG_FILE.exists() and open_path(str(LOG_FILE))):
+                self.show_notice(f"Log file not available ({LOG_FILE})", "warning")
 
     def action_help(self) -> None:
         if self._is_main_screen():
@@ -497,6 +508,22 @@ class FdmApp(App):
             if re.fullmatch(r"(https?://|magnet:)\S+", text):
                 self.action_add(text)
 
+    def _on_auth_required(self, d: Download, realm: str) -> None:
+        """A server answered 401: ask the user for a username and a password."""
+        host = credentials_key(d.url)
+        if host in self._auth_pending:  # a dialog for this host is already open
+            return
+        self._auth_pending.add(host)
+
+        def on_result(result) -> None:
+            self._auth_pending.discard(host)
+            if result:
+                username, password = result
+                self.manager.set_credentials(d.url, username, password)
+                self.manager.schedule()
+
+        self.push_screen(AuthScreen(host, realm), on_result)
+
     def _on_finish(self, action: str) -> None:
         """Called by the manager when everything has finished."""
         task = asyncio.get_running_loop().create_task(self._run_end_action(action))
@@ -505,7 +532,7 @@ class FdmApp(App):
 
     async def _run_end_action(self, action: str) -> None:
         if action == "quit":
-            await self.action_quit()
+            await self._quit_now()
         elif action in ("sleep", "shutdown"):
             self._pending_end_action = action
             label = "Shutdown" if action == "shutdown" else "Sleep"
@@ -534,6 +561,23 @@ class FdmApp(App):
             self.query_one(DataTable).focus()
 
     async def action_quit(self) -> None:
+        """Quit, asking for confirmation if downloads are in progress."""
+        if not self._is_main_screen():
+            return
+        active = sum(1 for d in self.manager.downloads if d.status == "downloading")
+        if not active:
+            await self._quit_now()
+            return
+
+        async def on_answer(yes: bool) -> None:
+            if yes:
+                await self._quit_now()
+
+        self.push_screen(ConfirmScreen(
+            f"{active} download(s) in progress. Quit anyway?\nThey will resume at the next launch."),
+            on_answer)
+
+    async def _quit_now(self) -> None:
         tasks = [d.task for d in self.manager.downloads if d.task]
         for task in tasks:
             task.cancel()

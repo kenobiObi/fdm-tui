@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from ..models import Download
-from ..utils import format_eta, format_size, format_speed
+from ..utils import format_eta, format_size, format_speed, strip_credentials
 
 ADD_HELP = (
     "One link per line: http(s)://…  magnet:?…  local .torrent file  video (YouTube…)\n"
@@ -24,7 +24,8 @@ C  Clear completed downloads                     t  Filter (all, active, queued,
 l  Global speed limit                            s  Settings (folder, proxy, time window...)
 e  End action (quit / sleep / shutdown)          c  Monitor the clipboard
 o  Open the file                                 f  Open the folder
-h  This help                                     q  Quit (downloads resume at the next launch)
+L  Open the log file                             h  This help
+q  Quit (downloads resume at the next launch)
 """
 
 
@@ -77,7 +78,7 @@ def details_text(d: Download) -> str:
     active_connections = sum(1 for s in d.segments if s.active)
     lines = [
         f"Name        : {d.name or '(waiting)'}",
-        f"URL         : {d.url}",
+        f"URL         : {strip_credentials(d.url)}",
         f"Type        : {d.kind}",
         f"File        : {d.path or '—'}",
         f"Category    : {d.category or '—'}",

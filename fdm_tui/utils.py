@@ -10,9 +10,9 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
 
-from .constants import CATEGORIES, DEFAULT_CATEGORY, UNITS
+from .constants import CATEGORIES, CONFIG_DIR, DEFAULT_CATEGORY, UNITS
 
 
 def format_size(n: float) -> str:
@@ -105,10 +105,21 @@ def hash_file(path: str, algorithm: str) -> str:
 
 
 def write_json_atomic(path: Path, data) -> None:
-    """Write JSON through a temporary file so a crash never leaves a half-written file."""
+    """Write JSON through a temporary file so a crash never leaves a half-written file.
+
+    The file is private (mode 600): it can contain URLs with credentials, cookies and headers.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.parent == CONFIG_DIR:
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, ensure_ascii=False, indent=1))
+    os.chmod(tmp, 0o600)  # in case the temporary file already existed with other permissions
     os.replace(tmp, path)
 
 
@@ -118,6 +129,39 @@ def absolute_path(path: str, base: str | Path | None = None) -> str:
     if not os.path.isabs(expanded) and base is not None:
         expanded = os.path.join(str(base), expanded)
     return os.path.abspath(expanded)
+
+
+def strip_credentials(url: str) -> str:
+    """Remove 'user:password@' from a URL, so it can be displayed safely."""
+    try:
+        parts = urlsplit(url)
+        if parts.username is None and parts.password is None:
+            return url
+        host = parts.hostname or ""
+        if ":" in host:  # IPv6 address
+            host = f"[{host}]"
+        if parts.port:
+            host += f":{parts.port}"
+        return urlunsplit(parts._replace(netloc=host))
+    except ValueError:
+        return url
+
+
+def redact_url(url: str) -> str:
+    """URL that is safe to write in a log: no credentials, no query string, no fragment."""
+    try:
+        parts = urlsplit(strip_credentials(url))
+        return urlunsplit(parts._replace(query="", fragment="")) + ("?…" if parts.query else "")
+    except ValueError:
+        return "<invalid URL>"
+
+
+def credentials_key(url: str) -> str:
+    """Key under which the credentials of a site are remembered (its host name)."""
+    try:
+        return (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return ""
 
 
 def open_path(path: str) -> bool:
