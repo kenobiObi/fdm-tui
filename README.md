@@ -69,6 +69,40 @@ Press `h` in the application for help.
 | `o` / `f` | Open the file / the folder |
 | `q` | Quit |
 
+## Security and logs
+
+- `config.json` and `state.json` (in `~/.config/fdm_tui/`) are private (mode 600): they can contain the cookies, headers and URLs you added.
+- When a server asks for a login (HTTP 401), a dialog asks for a username and password. They are kept **in memory only** and are never written to disk. Basic authentication is supported.
+- Before resuming a download, the remote file is checked (`ETag` / `Last-Modified` with `If-Range`). If it changed, the download stops with an explicit error instead of producing a corrupted file; press `r` to restart it.
+- Logs go to `~/.local/state/fdm_tui/fdm_tui.log` (rotating, mode 600). URLs are logged without credentials or query strings, and headers are never logged. Use `--debug` for more detail, or press `L` to open the log.
+- Quitting while downloads are in progress asks for confirmation.
+
+## Project layout
+
+```
+fdm_tui/
+├── cli.py           command-line entry point
+├── config.py        user settings
+├── constants.py     paths, categories, units
+├── limiter.py       bandwidth limiting (token bucket)
+├── log.py           private rotating log file
+├── manager.py       queue, scheduler, persistence
+├── models.py        Download, Segment, errors
+├── parsing.py       links, option lines, checksums, web pages
+├── utils.py         formatting, file names, system helpers
+├── legacy.py        migration of data saved by older versions
+├── backends/        http.py, video.py, torrent.py
+└── ui/              app.py, screens.py, texts.py
+```
+
+## Tests
+
+```bash
+python3 tests/test_engine.py      # engine against a local HTTP server (~1 min)
+python3 tests/test_tui.py         # interface via Textual's test pilot
+python3 tests/test_migration.py   # loading of data saved by older versions
+```
+
 ### Line syntax
 
 ```
