@@ -1,6 +1,5 @@
 # FDM-TUI
 
-English | [Français](README.fr.md)
 
 A terminal download manager written in Python (asyncio + [Textual](https://textual.textualize.io/)), inspired by Free Download Manager.
 
