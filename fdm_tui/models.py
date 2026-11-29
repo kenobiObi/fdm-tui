@@ -77,6 +77,7 @@ class Download:
     max_segments: int = 0  # 0 = use the configured default
     quality: str = ""
     custom_dir: str = ""
+    cookies_file: str = ""  # path of a cookies.txt file (the cookie values themselves are never saved)
     segments: list = field(default_factory=list)
     # --- runtime only (not saved) ---
     speed: float = field(default=0.0, repr=False)

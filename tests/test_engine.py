@@ -17,6 +17,7 @@ from pathlib import Path
 
 import server
 from fdm_tui.config import Config
+from fdm_tui.cookies import load_cookies, parse_cookies
 from fdm_tui.manager import DownloadManager
 from fdm_tui.parsing import (
     detect_kind, expand_pattern, filter_links, parse_line,
@@ -196,7 +197,7 @@ async def main():
     assert len(urls) == 2
     try:
         parse_line("http://a --bogus")
-        assert False
+        raise AssertionError()
     except ValueError:
         pass
     assert detect_kind("magnet:?xt=urn:btih:abc") == "torrent"
@@ -204,10 +205,11 @@ async def main():
     assert detect_kind("http://a/b.zip") == "http"
     try:
         manager.add("ftp://x/y")
-        assert False
+        raise AssertionError()
     except ValueError:
         pass
-    links = filter_links(BASE + "/page", ["big.bin", "/cd.pdf", "img/a.png", "mailto:x", "/page2", "big.bin#frag"], set())
+    page_links = ["big.bin", "/cd.pdf", "img/a.png", "mailto:x", "/page2", "big.bin#frag"]
+    links = filter_links(BASE + "/page", page_links, set())
     assert links == [BASE + "/cd.pdf", BASE + "/img/a.png"], links
     assert filter_links(BASE + "/page", ["big.bin", "big.bin#f", "x.zip"], {"bin"}) == [BASE + "/big.bin"]
     assert filter_links(BASE, ["a.pdf", "b.zip"], {"pdf"}) == [BASE + "/a.pdf"]
@@ -215,16 +217,21 @@ async def main():
     print("14 parsing OK")
 
     # 15. torrent: add a magnet link and pause it (needs libtorrent)
-    tmp, cfg, manager = make_manager()
-    d = manager.add("magnet:?xt=urn:btih:" + "a" * 40 + "&dn=test")
-    for _ in range(6):
-        manager.tick()
+    try:
+        import libtorrent  # noqa: F401
+    except ImportError:
+        print("15 torrent skipped (libtorrent is not installed)")
+    else:
+        tmp, cfg, manager = make_manager()
+        d = manager.add("magnet:?xt=urn:btih:" + "a" * 40 + "&dn=test")
+        for _ in range(6):
+            manager.tick()
+            await asyncio.sleep(0.5)
+        assert d.status == "downloading" and d.kind == "torrent", (d.status, d.error)
+        manager.pause(d)
         await asyncio.sleep(0.5)
-    assert d.status == "downloading" and d.kind == "torrent", (d.status, d.error)
-    manager.pause(d)
-    await asyncio.sleep(0.5)
-    assert d.status == "paused" and d.handle is None
-    print("15 torrent (add/pause magnet) OK:", d.name)
+        assert d.status == "paused" and d.handle is None
+        print("15 torrent (add/pause magnet) OK:", d.name)
 
     # 16. relative download folder: resuming from another working directory
     tmp = Path(tempfile.mkdtemp())
@@ -340,6 +347,89 @@ async def main():
     assert redact_url("https://u:p@host/a/b?token=x#frag") == "https://host/a/b?…"
     assert redact_url("magnet:?xt=urn:btih:abc") == "magnet:?…"
     print("21 url helpers OK")
+
+    # 22. cookies.txt parsing: HttpOnly prefix, comments, space-separated fields, bad lines
+    sample = (
+        "# Netscape HTTP Cookie File\n"
+        "\n"
+        "example.com\tFALSE\t/\tFALSE\t0\tsession\tabc\n"
+        "#HttpOnly_.example.com\tTRUE\t/private\tTRUE\t4102444800\ttoken\txyz\n"
+        "# a comment\n"
+        "spaces.org  FALSE  /  FALSE  0  name  some value\n"
+        "broken line\n"
+        "bad.org\tFALSE\t/\tFALSE\tnot-a-number\tn\tv\n"
+    )
+    entries = parse_cookies(sample)
+    assert [e.name for e in entries] == ["session", "token", "name"], entries
+    assert entries[1].include_subdomains and entries[1].secure and entries[1].path == "/private"
+    assert entries[1].domain == ".example.com" and entries[0].expires == 0
+    assert entries[2].value == "some value"
+    try:
+        parse_cookies("nothing useful here") or load_cookies("/nonexistent/cookies.txt")
+        raise AssertionError()
+    except ValueError:
+        pass
+    print("22 cookies.txt parsing OK")
+
+    # 23. cookies are sent where they belong, and only there
+    tmp, cfg, manager = make_manager()
+    future = int(time.time()) + 3600
+    cookies_path = tmp / "cookies.txt"
+    cookies_path.write_text(
+        "# Netscape HTTP Cookie File\n"
+        "127.0.0.1\tFALSE\t/\tFALSE\t0\tsession\tabc123\n"
+        f"#HttpOnly_127.0.0.1\tFALSE\t/\tFALSE\t{future}\ttoken\tt0k\n"
+        "example.org\tFALSE\t/\tFALSE\t0\tother\tx\n"             # another site
+        "127.0.0.1\tFALSE\t/\tFALSE\t1\texpired\t1\n"              # expired in 1970
+        "127.0.0.1\tFALSE\t/\tTRUE\t0\tsecure\t1\n"                # Secure: never over plain http
+        "127.0.0.1\tFALSE\t/nowhere\tFALSE\t0\tpath2\t1\n"         # another path
+    )
+    os.chmod(cookies_path, 0o600)
+    d = manager.add(BASE + "/cookie-echo.txt", cookies_file=str(cookies_path))
+    await wait_for(manager, [d])
+    assert d.status == "completed", d.error
+    sent = {c.split("=")[0] for c in Path(d.path).read_text().removeprefix("Cookie: ").split("; ") if c}
+    assert sent == {"session", "token"}, sent
+    # the cookie values are never written to the saved state, only the file path
+    manager.save_state()
+    state_text = (tmp / "state.json").read_text()
+    assert "abc123" not in state_text and "t0k" not in state_text and "cookies.txt" in state_text
+    # a download that needs the cookie fails without it...
+    denied = manager.add(BASE + "/cookie.bin")
+    await wait_for(manager, [denied])
+    assert denied.status == "error" and "403" in denied.error
+    # ...and works with it, per download or through the global setting
+    allowed = manager.add(BASE + "/cookie.bin?a", cookies_file=str(cookies_path))
+    await wait_for(manager, [allowed])
+    assert allowed.status == "completed" and sha256(allowed.path) == hashlib.sha256(server.SMALL_DATA).hexdigest()
+    cfg.cookies_file = str(cookies_path)
+    global_cookie = manager.add(BASE + "/cookie.bin?b")
+    await wait_for(manager, [global_cookie])
+    assert global_cookie.status == "completed", global_cookie.error
+    cfg.cookies_file = ""
+    print("23 cookies sent only where they belong OK")
+
+    # 24. cookies are not sent to another host after a redirect
+    redirected = manager.add(BASE + "/redirect-cookie", cookies_file=str(cookies_path))
+    await wait_for(manager, [redirected])
+    assert redirected.status == "completed", redirected.error
+    assert Path(redirected.path).read_text().strip() == "Cookie:", Path(redirected.path).read_text()
+    print("24 no cookie leak after a redirect OK")
+
+    # 25. invalid cookie files are refused, and a readable-by-all file triggers a warning
+    for bad in ("/nonexistent/cookies.txt", str(tmp / "empty.txt")):
+        (tmp / "empty.txt").write_text("not a cookies file\n")
+        try:
+            manager.add(BASE + "/small.txt?c", cookies_file=bad)
+            raise AssertionError(bad)
+        except ValueError:
+            pass
+    warnings = []
+    manager.notify = lambda message, severity="information": warnings.append((severity, message))
+    os.chmod(cookies_path, 0o644)
+    manager.add(BASE + "/small.txt?d", cookies_file=str(cookies_path))
+    assert warnings and warnings[0][0] == "warning" and "chmod 600" in warnings[0][1]
+    print("25 invalid cookie files refused OK")
 
     print("\nALL ENGINE TESTS PASSED")
 

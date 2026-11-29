@@ -74,6 +74,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             self._send_data(BIG_DATA)
+        elif path.startswith("/cookie.bin"):  # needs the cookie session=abc123
+            cookies = [c.strip() for c in self.headers.get("Cookie", "").split(";")]
+            if "session=abc123" not in cookies:
+                self._send_empty(403)
+                return
+            self._send_data(SMALL_DATA)
+        elif path.startswith("/cookie-echo.txt"):  # returns the Cookie header it received
+            self._send_data(("Cookie: " + self.headers.get("Cookie", "")).encode())
+        elif path.startswith("/redirect-cookie"):  # redirects to another host name (same server)
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{self.server.server_address[1]}/cookie-echo.txt")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif path.startswith("/norange.bin"):
             self._send_data(BIG_DATA, ranges=False)
         elif path.startswith("/cd"):

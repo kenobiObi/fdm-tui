@@ -17,6 +17,7 @@ from ..limiter import RateLimiter
 from ..models import (
     AuthRequiredError, Download, DownloadError, FatalDownloadError, Segment, error_message,
 )
+from ..cookies import add_to_client, load_cookies
 from ..parsing import parse_checksum
 from ..utils import (
     credentials_key, filename_from_headers, format_size, get_category, guess_filename,
@@ -28,7 +29,14 @@ logger = logging.getLogger(__name__)
 
 
 class HttpBackend(BackendBase):
-    def _make_client(self, headers: dict | None = None, url: str | None = None) -> httpx.AsyncClient:
+    def _make_client(self, headers: dict | None = None, url: str | None = None,
+                     cookies_file: str = "") -> httpx.AsyncClient:
+        cookies = []
+        if cookies_file:
+            try:
+                cookies = load_cookies(cookies_file)
+            except ValueError as e:
+                raise FatalDownloadError(str(e)) from e
         merged = {"User-Agent": self.cfg.user_agent}
         merged.update(headers or {})
         kwargs: dict = dict(headers=merged, follow_redirects=True,
@@ -38,7 +46,10 @@ class HttpBackend(BackendBase):
         credentials = self.credentials.get(credentials_key(url)) if url else None
         if credentials:  # entered by the user after a 401; httpx only sends them to the first host
             kwargs["auth"] = httpx.BasicAuth(*credentials)
-        return httpx.AsyncClient(**kwargs)
+        client = httpx.AsyncClient(**kwargs)
+        if cookies:
+            logger.debug("%d cookie(s) loaded from %s", add_to_client(client, cookies), cookies_file)
+        return client
 
     @staticmethod
     def _check_status(response: httpx.Response, allow_416: bool = False) -> None:
@@ -91,7 +102,7 @@ class HttpBackend(BackendBase):
             await d.limiter.acquire(n)
 
     async def _run_http(self, d: Download) -> None:
-        async with self._make_client(d.headers, d.url) as client:
+        async with self._make_client(d.headers, d.url, d.cookies_file or self.cfg.cookies_file) as client:
             if not d.probed:
                 await self._with_retries(lambda failures: self._probe(client, d), label=f"#{d.id}")
             part = Path(d.path + ".fdmpart")
@@ -190,11 +201,15 @@ class HttpBackend(BackendBase):
             if segment is None:
                 return
             try:
-                await self._with_retries(
-                    lambda failures: self._download_segment(client, d, segment, part, failures),
-                    progress=lambda: segment.pos, label=f"#{d.id}")
+                await self._download_with_retries(client, d, segment, part)
             finally:
                 segment.active = False
+
+    async def _download_with_retries(self, client, d: Download, segment: Segment, part: Path) -> None:
+        """Download one segment, retrying after temporary errors."""
+        await self._with_retries(
+            lambda failures: self._download_segment(client, d, segment, part, failures),
+            progress=lambda: segment.pos, label=f"#{d.id}")
 
     async def _download_segment(self, client, d: Download, segment: Segment, part: Path, failures: int) -> None:
         if segment.pos > segment.end:

@@ -124,6 +124,7 @@ def parse_line(line: str) -> tuple[list[str], dict]:
     parser.add_argument("-H", "--header", action="append", default=[])
     parser.add_argument("-n", "--segments", type=int)
     parser.add_argument("-m", "--mirror", action="append", default=[])
+    parser.add_argument("--cookies")
     parser.add_argument("--checksum")
     parser.add_argument("--limit", type=int)
     parser.add_argument("-q", "--quality")
@@ -148,6 +149,7 @@ def parse_line(line: str) -> tuple[list[str], dict]:
         max_segments=max(1, min(32, args.segments)) if args.segments else 0,
         mirrors=list(args.mirror),
         checksum=args.checksum or "",
+        cookies_file=args.cookies or "",
         speed_limit_kb=max(0, args.limit or 0),
         quality=args.quality or "",
         video=args.video,

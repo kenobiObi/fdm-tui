@@ -18,6 +18,7 @@ from .backends.torrent import TorrentBackend
 from .backends.video import VideoBackend
 from .config import Config
 from .constants import LEGACY_STATE_FILE, STATE_FILE
+from .cookies import is_readable_by_others, load_cookies
 from .legacy import migrate_state
 from .limiter import RateLimiter
 from .models import AuthRequiredError, Download, error_message
@@ -89,7 +90,8 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
         return next((d for d in self.downloads if d.id == download_id), None)
 
     def add(self, url: str, *, name="", custom_dir="", headers=None, max_segments=0,
-            mirrors=None, checksum="", speed_limit_kb=0, quality="", video=False) -> Download:
+            mirrors=None, checksum="", speed_limit_kb=0, quality="", video=False,
+            cookies_file="") -> Download:
         """Add a download to the queue. Raises ValueError if the input is not acceptable."""
         url = url.strip()
         kind = detect_kind(url, video or bool(quality))
@@ -110,10 +112,17 @@ class DownloadManager(HttpBackend, VideoBackend, TorrentBackend):
             raise ValueError("already in the list")
         if checksum:
             parse_checksum(checksum)  # raises ValueError if invalid
+        if cookies_file:
+            cookies_file = absolute_path(cookies_file)
+            load_cookies(cookies_file)  # raises ValueError if unreadable or not a cookies.txt file
+            if is_readable_by_others(cookies_file):
+                self.notify("Warning: the cookies file can be read by other users "
+                            "(run: chmod 600 on it)", "warning")
         d = Download(
             id=self.next_id, url=url, kind=kind, name=name, custom_dir=custom_dir,
             headers=dict(headers or {}), mirrors=list(mirrors or []), checksum=checksum,
             speed_limit_kb=speed_limit_kb, max_segments=max_segments, quality=quality,
+            cookies_file=cookies_file,
         )
         self.next_id += 1
         self.downloads.append(d)

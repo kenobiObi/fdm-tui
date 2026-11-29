@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import shutil
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -58,6 +59,8 @@ class VideoBackend(BackendBase):
             elif info.get("status") == "finished":
                 d.info = "Finalizing…"
 
+        cookies_path = d.cookies_file or self.cfg.cookies_file
+
         def work() -> str:
             options = {
                 "format": self._video_format(d.quality),
@@ -69,10 +72,21 @@ class VideoBackend(BackendBase):
                 options["proxy"] = self.cfg.proxy
             if self.cfg.speed_limit_kb:
                 options["ratelimit"] = self.cfg.speed_limit_kb * 1024
-            with yt_dlp.YoutubeDL(options) as ydl:
-                info = ydl.extract_info(d.url, download=True)
-                downloads = info.get("requested_downloads") or []
-                return downloads[0]["filepath"] if downloads else ydl.prepare_filename(info)
+            cookies_copy = None
+            try:
+                if cookies_path:
+                    # yt-dlp rewrites its cookie file when it finishes: give it a private copy
+                    handle, cookies_copy = tempfile.mkstemp(prefix="fdm_cookies_", suffix=".txt")
+                    os.close(handle)
+                    shutil.copyfile(cookies_path, cookies_copy)
+                    options["cookiefile"] = cookies_copy
+                with yt_dlp.YoutubeDL(options) as ydl:
+                    info = ydl.extract_info(d.url, download=True)
+                    downloads = info.get("requested_downloads") or []
+                    return downloads[0]["filepath"] if downloads else ydl.prepare_filename(info)
+            finally:
+                if cookies_copy:
+                    Path(cookies_copy).unlink(missing_ok=True)
 
         try:
             path = await asyncio.to_thread(work)

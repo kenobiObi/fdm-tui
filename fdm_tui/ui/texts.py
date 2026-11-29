@@ -11,7 +11,8 @@ ADD_HELP = (
     "One link per line: http(s)://…  magnet:?…  local .torrent file  video (YouTube…)\n"
     "Batches: http://site/img[001-050].jpg\n"
     "Options: -o name  -d dir  -r referer  -c \"cookie\"  -H \"Key: value\"  -n segments\n"
-    "         -m mirror  --checksum sha256:…  --limit KB/s  -v (video)  -q 720|best|audio"
+    "         -m mirror  --checksum sha256:…  --limit KB/s  -v (video)  -q 720|best|audio\n"
+    "         --cookies cookies.txt (Netscape format, exported from your browser)"
 )
 
 HELP_TEXT = """\
@@ -94,6 +95,8 @@ def details_text(d: Download) -> str:
         lines.append(f"Finished on : {datetime.fromtimestamp(d.finished_at):%Y-%m-%d %H:%M:%S}")
     if d.checksum:
         lines.append(f"Checksum    : {d.checksum} → {d.verification or 'not verified'}")
+    if d.cookies_file:
+        lines.append(f"Cookies     : {d.cookies_file}")
     if d.mirrors:
         lines.append("Mirrors     : " + ", ".join(d.mirrors))
     if d.speed_limit_kb:

@@ -2,7 +2,7 @@
 
 import logging
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 # Without this, Python would print warnings on the terminal used by the interface
 logging.getLogger("fdm_tui").addHandler(logging.NullHandler())

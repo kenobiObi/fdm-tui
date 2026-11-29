@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fdm-tui"
-version = "1.1.0"
+version = "1.2.0"
 description = "Terminal download manager (TUI) inspired by Free Download Manager"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -21,3 +21,10 @@ fdm-tui = "fdm_tui.cli:main"
 
 [tool.setuptools]
 packages = ["fdm_tui", "fdm_tui.backends", "fdm_tui.ui"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]

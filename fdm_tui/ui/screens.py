@@ -13,6 +13,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Static, Switch, TextArea
 
 from ..config import Config
+from ..cookies import load_cookies
 from ..models import Download
 from ..utils import absolute_path
 from .texts import ADD_HELP, HELP_TEXT, details_text
@@ -191,6 +192,7 @@ class SettingsScreen(ModalScreen[dict]):
         ("proxy", "Proxy (http://host:port or socks5://host:port)"),
         ("time_window", "Allowed time window HH:MM-HH:MM (empty = always)"),
         ("user_agent", "User-Agent"),
+        ("cookies_file", "Cookies file (Netscape cookies.txt, empty = none)"),
     ]
     INTEGER_BOUNDS = {
         "max_concurrent": (1, 20),
@@ -236,6 +238,10 @@ class SettingsScreen(ModalScreen[dict]):
                 raise ValueError("the download folder is required")
             if value("time_window") and not re.fullmatch(r"\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}", value("time_window")):
                 raise ValueError("invalid time window (example: 23:00-07:00)")
+            cookies_file = value("cookies_file")
+            if cookies_file:
+                cookies_file = absolute_path(cookies_file, Path.home())
+                load_cookies(cookies_file)  # raises ValueError if unreadable or not a cookies.txt file
         except ValueError as e:
             self.app.notify(escape_markup(f"Invalid value: {e}"), severity="error")
             return
@@ -244,6 +250,7 @@ class SettingsScreen(ModalScreen[dict]):
             proxy=value("proxy"),
             time_window=value("time_window"),
             user_agent=value("user_agent") or self.cfg.user_agent,
+            cookies_file=cookies_file,
             auto_sort=self.query_one("#s-auto_sort", Switch).value,
             clipboard_monitor=self.query_one("#s-clipboard_monitor", Switch).value,
         )

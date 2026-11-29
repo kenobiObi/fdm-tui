@@ -308,7 +308,7 @@ class FdmApp(App):
         extensions = ({e.strip().lstrip(".").lower() for e in parts[1].split(",") if e.strip()}
                       if len(parts) > 1 else set())
         try:
-            async with self.manager._make_client() as client:
+            async with self.manager._make_client(cookies_file=self.cfg.cookies_file) as client:
                 response = await client.get(url)
                 response.raise_for_status()
             extractor = LinkExtractor()

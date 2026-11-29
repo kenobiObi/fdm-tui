@@ -1,0 +1,4 @@
+-r requirements.txt
+ruff
+shellcheck-py
+cairosvg        # only to generate PNG screenshots (scripts/take_screenshots.py --png)

@@ -210,6 +210,29 @@ async def main():
         assert len(app.screen_stack) == 1
         print("authentication dialog OK")
 
+        # cookies: the --cookies option works from the add dialog, and settings reject a bad file
+        cookies_file = tmp / "cookies.txt"
+        cookies_file.write_text("127.0.0.1\tFALSE\t/\tFALSE\t0\tsession\tabc123\n")
+        app.add_text(f"{BASE}/cookie.bin --cookies {cookies_file}")
+        cookie_download = manager.downloads[-1]
+        for _ in range(60):
+            await pilot.pause(0.3)
+            if cookie_download.status in ("completed", "error"):
+                break
+        assert cookie_download.status == "completed", (cookie_download.status, cookie_download.error)
+        await pilot.press("s")
+        await pilot.pause(0.4)
+        app.screen.query_one("#s-cookies_file", Input).value = str(tmp / "missing-cookies.txt")
+        await pilot.press("ctrl+s")
+        await pilot.pause(0.3)
+        assert len(app.screen_stack) == 2  # refused: the dialog stays open
+        app.screen.query_one("#s-cookies_file", Input).value = str(cookies_file)
+        await pilot.press("ctrl+s")
+        await pilot.pause(0.4)
+        assert len(app.screen_stack) == 1 and cfg.cookies_file == str(cookies_file)
+        cfg.cookies_file = ""
+        print("cookies dialog OK")
+
         # quitting with a download in progress asks for confirmation
         manager.set_speed_limit(300)
         app.add_text(f"{BASE}/big.bin?slow")

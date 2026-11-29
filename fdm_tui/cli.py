@@ -11,6 +11,7 @@ from pathlib import Path
 from . import __version__
 from .config import Config
 from .constants import LOG_FILE
+from .cookies import load_cookies
 from .log import setup_logging
 from .manager import DownloadManager
 from .ui.app import FdmApp
@@ -27,6 +28,7 @@ def main() -> None:
     parser.add_argument("--proxy", help="http:// or socks5:// proxy")
     parser.add_argument("--concurrent", type=int, help="number of simultaneous downloads")
     parser.add_argument("--limit", type=int, help="global speed limit in KB/s")
+    parser.add_argument("--cookies", help="cookies.txt file (Netscape format) used for all downloads")
     parser.add_argument("--debug", action="store_true", help=f"verbose log (log file: {LOG_FILE})")
     args = parser.parse_args()
 
@@ -43,6 +45,12 @@ def main() -> None:
         cfg.max_concurrent = max(1, args.concurrent)
     if args.limit is not None:
         cfg.speed_limit_kb = max(0, args.limit)
+    if args.cookies:
+        cfg.cookies_file = absolute_path(args.cookies)
+        try:
+            load_cookies(cfg.cookies_file)
+        except ValueError as e:
+            sys.exit(f"--cookies: {e}")
 
     text = "\n".join(args.sources)
     if args.file:

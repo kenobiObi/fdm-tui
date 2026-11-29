@@ -27,6 +27,7 @@ class Config:
     time_window: str = ""  # allowed hours, e.g. "23:00-07:00" (empty = always)
     end_action: str = "none"  # none | quit | sleep | shutdown
     clipboard_monitor: bool = False
+    cookies_file: str = ""  # Netscape cookies.txt used by every download that has no file of its own
 
     @classmethod
     def load(cls, path: Path = CONFIG_FILE) -> "Config":
@@ -39,6 +40,8 @@ class Config:
         config = cls(**{k: v for k, v in data.items() if k in names})
         # A relative folder would depend on where the program was launched from
         config.download_dir = absolute_path(config.download_dir, Path.home())
+        if config.cookies_file:
+            config.cookies_file = absolute_path(config.cookies_file, Path.home())
         return config
 
     def save(self, path: Path = CONFIG_FILE) -> None:
